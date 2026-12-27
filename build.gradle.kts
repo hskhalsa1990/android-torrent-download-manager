@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android") version "2.0.21"
 }
 android {
+    signingConfigs.getByName("debug") {
+        storeFile = file("key.p12"); storeType = "pkcs12"
+        storePassword = "android"; keyAlias = "k"; keyPassword = "android"
+    }
     namespace = "com.example.dm"
     compileSdk = 35
     defaultConfig {

@@ -20,7 +20,12 @@ class MainActivity : Activity() {
     private val items = LinkedHashMap<String, TorrentInfo>()
     private val ticks = mutableListOf<() -> Unit>()
     private val store by lazy { File(filesDir, "t").apply { mkdirs() } }
-    private val saveDir by lazy { File(getExternalFilesDir(null), "torrents").apply { mkdirs() } }
+    private val saveDir by lazy {
+        val public = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
+        val dir = if (public) File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DownloadManager")
+            else File(getExternalFilesDir(null), "torrents")
+        dir.apply { mkdirs() }
+    }
     private val prefs by lazy { getSharedPreferences("s", MODE_PRIVATE) }
     private lateinit var body: LinearLayout
     private lateinit var search: EditText
@@ -33,7 +38,8 @@ class MainActivity : Activity() {
     private fun level(hash: String, i: Int) = prefs.getInt("x$hash:$i", 2)
     private fun applyLimits() = session.applySettings(SettingsPack()
         .downloadRateLimit(prefs.getInt("down", 0) * 1024)
-        .uploadRateLimit(prefs.getInt("up", 0) * 1024))
+        .uploadRateLimit(prefs.getInt("up", 0) * 1024)
+        .activeDownloads(prefs.getInt("queue", 3)))
 
     private val loop = object : Runnable {
         override fun run() { ticks.forEach { it() }; ui.postDelayed(this, 1000) }
@@ -57,7 +63,6 @@ class MainActivity : Activity() {
         })
         thread {
             synchronized(session) { if (!session.isRunning) session.start() }
-            session.resume()
             session.applySettings(SettingsPack().connectionsLimit(500)
                 .apply { setEnableDht(true) })
             applyLimits()
@@ -120,7 +125,7 @@ class MainActivity : Activity() {
     }
 
     private fun list() {
-        body.addView(button("⚙ ਸਪੀਡ ਸੀਮਾ") { limits() })
+        body.addView(button("⚙ Settings") { settings() })
         body.addView(tabs(listOf("All", "Queued", "Finished"), filter) { filter = it; render() })
         body.addView(button(if (byProgress) "Sort: progress" else "Sort: name") { byProgress = !byProgress; render() })
         val shown = items.keys.filter { h ->
@@ -129,10 +134,15 @@ class MainActivity : Activity() {
         }.sortedBy { if (byProgress) "%03d".format(100 - percent(it)) else items[it]!!.name() }
         if (shown.isEmpty()) body.addView(label("ਇੱਥੇ ਕੋਈ ਟੋਰੈਂਟ ਨਹੀਂ। ਹੇਠਲੇ ਬਟਨ ਨਾਲ ਜੋੜੋ।"))
         shown.forEach { h ->
-            body.addView(label(items[h]!!.name(), 17f).apply { setOnClickListener { open = h; tab = 0; search.setText("") ; render() } })
-            body.addView(bar { percent(h) })
-            body.addView(live { summary(h) })
-            body.addView(button(if (paused(h)) "▶ Resume" else "⏸ Pause") { toggle(h) })
+            val card = column().apply {
+                setPadding(32, 16, 32, 16)
+                background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = 32f }
+            }
+            body.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 20 })
+            card.addView(label(items[h]!!.name(), 17f).apply { setOnClickListener { open = h; tab = 0; search.setText("") ; render() } })
+            card.addView(bar { percent(h) })
+            card.addView(live { summary(h) })
+            card.addView(button(if (paused(h)) "▶ Resume" else "⏸ Pause") { toggle(h) })
         }
     }
 
@@ -184,7 +194,14 @@ class MainActivity : Activity() {
                     body.addView(button("Priority: ${levels[level(hash, i)]}") { ask(listOf(i)) })
                 }
             }
-            2 -> handle(hash)?.trackers()?.forEach { body.addView(label(it.url())) }
+            2 -> {
+                body.addView(button("＋ Tracker ਜੋੜੋ") {
+                    val e = EditText(this)
+                    AlertDialog.Builder(this).setTitle("Tracker URL").setView(e).setPositiveButton("ਜੋੜੋ") { _, _ ->
+                        handle(hash)?.addTracker(AnnounceEntry(e.text.toString().trim())); render() }.show()
+                })
+                handle(hash)?.trackers()?.forEach { body.addView(label(it.url())) }
+            }
             3 -> {
                 val n = info.numPieces()
                 body.addView(live { "${handle(hash)?.status()?.numPieces() ?: 0}/$n pieces • ${size(info.pieceLength().toLong())}" })
@@ -214,18 +231,19 @@ class MainActivity : Activity() {
         if (link.startsWith("magnet:")) {
             toast("ਜਾਣਕਾਰੀ ਲਈ ਜਾ ਰਹੀ ਹੈ…")
             thread {
-                runCatching { start(session.fetchMagnet(link, 60, cacheDir)!!) }
+                runCatching { start(session.fetchMagnet(link, 60, cacheDir)!!, true) }
                     .onFailure { toast("Magnet ਨਹੀਂ ਖੁੱਲ੍ਹਿਆ") }
             }
         } else if (URLUtil.isNetworkUrl(link)) {
             val name = URLUtil.guessFileName(link, null, null)
             getSystemService(DownloadManager::class.java).enqueue(DownloadManager.Request(Uri.parse(link))
+                .setAllowedOverMetered(!prefs.getBoolean("wifi", true))
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name))
         } else toast("ਗਲਤ ਲਿੰਕ")
     }
 
-    private fun start(data: ByteArray) {
+    private fun start(data: ByteArray, isNew: Boolean = false) {
         val info = TorrentInfo.bdecode(data)
         val hash = info.infoHash().toHex()
         File(store, hash).writeBytes(data)
@@ -236,11 +254,11 @@ class MainActivity : Activity() {
         (0 until info.numFiles()).forEach { h?.filePriority(it, priorities[level(hash, it)]) }
         if (prefs.getBoolean("q$hash", false)) h?.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
         if (paused(hash)) h?.let { it.unsetFlags(TorrentFlags.AUTO_MANAGED); it.pause() }
-        runOnUiThread { items[hash] = info; render() }
+        runOnUiThread { items[hash] = info; if (isNew) { open = hash; tab = 1 }; render() }
     }
 
     private fun openFile(uri: Uri) = thread {
-        runCatching { start(contentResolver.openInputStream(uri)!!.use { it.readBytes() }) }
+        runCatching { start(contentResolver.openInputStream(uri)!!.use { it.readBytes() }, true) }
             .onFailure { toast("ਇਹ .torrent ਫਾਈਲ ਨਹੀਂ ਖੁੱਲ੍ਹੀ") }
     }
 
@@ -256,6 +274,26 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         data?.data?.let { openFile(it) }
+    }
+
+    private fun settings() {
+        fun onOff(k: String, d: Boolean) = if (prefs.getBoolean(k, d)) "ON" else "OFF"
+        val names = arrayOf("Wi-Fi only: ${onOff("wifi", true)}", "ਪੂਰਾ ਹੋਣ 'ਤੇ seeding ਬੰਦ: ${onOff("noseed", false)}",
+            "ਸਪੀਡ ਸੀਮਾ", "ਇੱਕ ਸਮੇਂ ਡਾਊਨਲੋਡ (queue)", "Downloads ਫੋਲਡਰ ਵਿੱਚ ਸੇਵ ਕਰੋ")
+        AlertDialog.Builder(this).setTitle("Settings").setItems(names) { _, w ->
+            when (w) {
+                0 -> prefs.edit().putBoolean("wifi", !prefs.getBoolean("wifi", true)).apply()
+                1 -> prefs.edit().putBoolean("noseed", !prefs.getBoolean("noseed", false)).apply()
+                2 -> limits()
+                3 -> AlertDialog.Builder(this).setItems(arrayOf("1", "3", "5", "10")) { _, i ->
+                    prefs.edit().putInt("queue", intArrayOf(1, 3, 5, 10)[i]).apply(); thread { applyLimits() } }.show()
+                else -> if (Build.VERSION.SDK_INT >= 30) {
+                    startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")))
+                    toast("Permission ਦੇ ਕੇ ਐਪ ਨੂੰ ਬੰਦ ਕਰਕੇ ਦੁਬਾਰਾ ਖੋਲ੍ਹੋ")
+                } else toast("Android 11+ ਚਾਹੀਦਾ ਹੈ")
+            }
+        }.show()
     }
 
     private fun limits() {
@@ -299,8 +337,32 @@ class DownloadService : Service() {
     private var wake: PowerManager.WakeLock? = null
     private var wifi: android.net.wifi.WifiManager.WifiLock? = null
 
+    private val infos = HashMap<String, TorrentInfo>()
+
+    private fun check() {
+        if (!session.isRunning) return
+        val prefs = getSharedPreferences("s", MODE_PRIVATE)
+        val metered = getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
+        if (prefs.getBoolean("wifi", true) && metered) session.pause() else session.resume()
+        java.io.File(filesDir, "t").listFiles()?.forEach { f ->
+            runCatching {
+                val info = infos.getOrPut(f.name) { TorrentInfo.bdecode(f.readBytes()) }
+                val h = session.find(info.infoHash()) ?: return@forEach
+                if (!h.status().isFinished) return@forEach
+                if (prefs.getBoolean("noseed", false)) { h.unsetFlags(TorrentFlags.AUTO_MANAGED); h.pause() }
+                if (!prefs.getBoolean("n${f.name}", false)) {
+                    prefs.edit().putBoolean("n${f.name}", true).apply()
+                    getSystemService(NotificationManager::class.java).notify(f.name.hashCode(),
+                        Notification.Builder(this, "d").setSmallIcon(android.R.drawable.stat_sys_download_done)
+                            .setContentTitle("ਡਾਊਨਲੋਡ ਪੂਰਾ").setContentText(info.name()).build())
+                }
+            }
+        }
+    }
+
     private val loop = object : Runnable {
         override fun run() {
+            check()
             getSystemService(NotificationManager::class.java).notify(1, note())
             ui.postDelayed(this, 2000)
         }
