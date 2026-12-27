@@ -11,7 +11,9 @@ jobs:
         with: {gradle-version: '8.9'}
       - name: Arrange source files
         run: |
-          mkdir -p src/main/java
+          mkdir -p src/main/java src/main/res/drawable src/main/res/values
+          cp icon.xml src/main/res/drawable/
+          cp styles.xml src/main/res/values/
           cp AndroidManifest.xml src/main/
           cp MainActivity.kt src/main/java/
       - run: gradle assembleDebug --no-daemon
