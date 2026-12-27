@@ -1,0 +1,9 @@
+<resources>
+    <style name="Green" parent="android:Theme.Material.Light">
+        <item name="android:colorPrimary">#AED581</item>
+        <item name="android:colorPrimaryDark">#558B2F</item>
+        <item name="android:colorAccent">#558B2F</item>
+        <item name="android:windowBackground">#F1F8E9</item>
+        <item name="android:colorButtonNormal">#C5E1A5</item>
+    </style>
+</resources>

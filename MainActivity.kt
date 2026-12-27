@@ -28,6 +28,12 @@ class MainActivity : Activity() {
     private var byProgress = false
     private var open: String? = null
     private var tab = 0
+    private val levels = arrayOf("Skip", "Low", "Medium", "High", "Maximum")
+    private val priorities = arrayOf(Priority.IGNORE, Priority.LOW, Priority.DEFAULT, Priority.SIX, Priority.TOP_PRIORITY)
+    private fun level(hash: String, i: Int) = prefs.getInt("x$hash:$i", 2)
+    private fun applyLimits() = session.applySettings(SettingsPack()
+        .downloadRateLimit(prefs.getInt("down", 0) * 1024)
+        .uploadRateLimit(prefs.getInt("up", 0) * 1024))
 
     private val loop = object : Runnable {
         override fun run() { ticks.forEach { it() }; ui.postDelayed(this, 1000) }
@@ -51,9 +57,11 @@ class MainActivity : Activity() {
         })
         thread {
             session.start()
-            session.applySettings(SettingsPack().connectionsLimit(500).downloadRateLimit(0)
+            session.applySettings(SettingsPack().connectionsLimit(500)
                 .apply { setEnableDht(true) })
+            applyLimits()
             store.listFiles()?.forEach { f -> runCatching { start(f.readBytes()) } }
+            if (b == null) runOnUiThread { receive(intent) }
         }
         render()
         ui.post(loop)
@@ -73,7 +81,6 @@ class MainActivity : Activity() {
 
     private fun handle(hash: String) = items[hash]?.let { session.find(it.infoHash()) }
     private fun paused(hash: String) = prefs.getBoolean("p$hash", false)
-    private fun skipped(hash: String) = prefs.getStringSet("x$hash", emptySet())!!
 
     private fun size(n: Long) = when {
         n >= 1L shl 30 -> "%.2f GB".format(n / 1073741824.0)
@@ -110,6 +117,7 @@ class MainActivity : Activity() {
     }
 
     private fun list() {
+        body.addView(button("⚙ ਸਪੀਡ ਸੀਮਾ") { limits() })
         body.addView(tabs(listOf("All", "Queued", "Finished"), filter) { filter = it; render() })
         body.addView(button(if (byProgress) "Sort: progress" else "Sort: name") { byProgress = !byProgress; render() })
         val shown = items.keys.filter { h ->
@@ -136,6 +144,13 @@ class MainActivity : Activity() {
                 body.addView(live { summary(hash) })
                 body.addView(live { "Uploaded: ${size(handle(hash)?.status()?.allTimeUpload() ?: 0L)}" })
                 body.addView(button(if (paused(hash)) "▶ Resume" else "⏸ Pause") { toggle(hash) })
+                body.addView(button("ਲੜੀਵਾਰ (sequential): ${if (prefs.getBoolean("q$hash", false)) "ON" else "OFF"}") {
+                    val on = !prefs.getBoolean("q$hash", false)
+                    handle(hash)?.let { if (on) it.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) else it.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) }
+                    prefs.edit().putBoolean("q$hash", on).apply(); render()
+                })
+                body.addView(button("Force recheck") { handle(hash)?.forceRecheck() })
+                body.addView(button("Force reannounce") { handle(hash)?.forceReannounce() })
                 body.addView(button("🗑 ਸੂਚੀ ਵਿੱਚੋਂ ਹਟਾਓ (ਫਾਈਲਾਂ ਰਹਿਣਗੀਆਂ)") {
                     handle(hash)?.let { session.remove(it) }
                     File(store, hash).delete(); items.remove(hash); open = null; render()
@@ -144,27 +159,26 @@ class MainActivity : Activity() {
             1 -> {
                 val files = info.files()
                 val shown = (0 until files.numFiles()).filter { files.fileName(it).contains(search.text, true) }
-                fun choose(ids: List<Int>, on: Boolean) {
+                fun choose(ids: List<Int>, p: Int) {
                     val h = handle(hash) ?: return
-                    val x = skipped(hash).toMutableSet()
-                    ids.forEach { i ->
-                        h.filePriority(i, if (on) Priority.DEFAULT else Priority.IGNORE)
-                        if (on) x.remove("$i") else x.add("$i")
-                    }
-                    prefs.edit().putStringSet("x$hash", x).apply()
+                    val e = prefs.edit()
+                    ids.forEach { h.filePriority(it, priorities[p]); e.putInt("x$hash:$it", p) }
+                    e.apply()
+                    render()
                 }
-                body.addView(button("Select all") { choose(shown, true); render() })
-                body.addView(button("Select none") { choose(shown, false); render() })
+                fun ask(ids: List<Int>) {
+                    AlertDialog.Builder(this).setTitle("Priority").setItems(levels) { _, p -> choose(ids, p) }.show()
+                }
+                body.addView(button("Select all") { choose(shown, 2) })
+                body.addView(button("Select none") { choose(shown, 0) })
+                body.addView(button("ਸਾਰੀਆਂ ਦੀ priority") { ask(shown) })
                 shown.forEach { i ->
-                    body.addView(CheckBox(this).apply {
-                        text = "${files.fileName(i)} (${size(files.fileSize(i))})"
-                        isChecked = "$i" !in skipped(hash)
-                        setOnCheckedChangeListener { _, on -> choose(listOf(i), on) }
-                    })
+                    body.addView(label("${files.fileName(i)} (${size(files.fileSize(i))})"))
                     body.addView(bar {
                         val done = handle(hash)?.fileProgress()?.getOrNull(i) ?: 0L
                         (done * 100 / files.fileSize(i).coerceAtLeast(1)).toInt()
                     })
+                    body.addView(button("Priority: ${levels[level(hash, i)]}") { ask(listOf(i)) })
                 }
             }
             2 -> handle(hash)?.trackers()?.forEach { body.addView(label(it.url())) }
@@ -216,17 +230,43 @@ class MainActivity : Activity() {
         var h = session.find(info.infoHash())
         var tries = 0
         while (h == null && tries++ < 50) { Thread.sleep(100); h = session.find(info.infoHash()) }
-        skipped(hash).forEach { h?.filePriority(it.toInt(), Priority.IGNORE) }
+        (0 until info.numFiles()).forEach { h?.filePriority(it, priorities[level(hash, it)]) }
+        if (prefs.getBoolean("q$hash", false)) h?.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
         if (paused(hash)) h?.let { it.unsetFlags(TorrentFlags.AUTO_MANAGED); it.pause() }
         runOnUiThread { items[hash] = info; render() }
     }
 
+    private fun openFile(uri: Uri) = thread {
+        runCatching { start(contentResolver.openInputStream(uri)!!.use { it.readBytes() }) }
+            .onFailure { toast("ਇਹ .torrent ਫਾਈਲ ਨਹੀਂ ਖੁੱਲ੍ਹੀ") }
+    }
+
+    private fun receive(i: Intent) {
+        val uri = i.data ?: return
+        if (uri.scheme == "magnet") addLink(uri.toString()) else openFile(uri)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        receive(intent)
+    }
+
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
-        val uri = data?.data ?: return
-        thread {
-            runCatching { start(contentResolver.openInputStream(uri)!!.use { it.readBytes() }) }
-                .onFailure { toast("ਇਹ .torrent ਫਾਈਲ ਨਹੀਂ ਖੁੱਲ੍ਹੀ") }
-        }
+        data?.data?.let { openFile(it) }
+    }
+
+    private fun limits() {
+        fun field(h: String, k: String) = EditText(this).apply {
+            hint = h; inputType = InputType.TYPE_CLASS_NUMBER; setText("${prefs.getInt(k, 0)}") }
+        val down = field("Download KB/s", "down")
+        val up = field("Upload KB/s", "up")
+        AlertDialog.Builder(this).setTitle("KB/s (0 = ਬੇਅੰਤ): ⬇ ਅਤੇ ⬆")
+            .setView(column().apply { addView(down); addView(up) })
+            .setPositiveButton("ਸੇਵ") { _, _ ->
+                prefs.edit().putInt("down", down.text.toString().toIntOrNull() ?: 0)
+                    .putInt("up", up.text.toString().toIntOrNull() ?: 0).apply()
+                thread { applyLimits() }
+            }.show()
     }
 
     override fun onDestroy() {
