@@ -174,7 +174,7 @@ class MainActivity : Activity() {
         text = t; isAllCaps = false; setOnClickListener { f() } }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun button(t: String, f: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } }
-    private fun label(t: String, size: Float = 14f) = TextView(this).apply { text = t; textSize = size; setPadding(0, 12, 0, 4) }
+        private fun label(t: CharSequence, size: Float = 14f) = TextView(this).apply { text = t; textSize = size; setPadding(0, 12, 0, 4) }
     private fun live(f: () -> CharSequence) = label(f()).also { v -> ticks.add { v.text = f() } }
     private fun bar(f: () -> Int) = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).also { v ->
         v.max = 100; v.progress = f(); ticks.add { v.progress = f() } }
