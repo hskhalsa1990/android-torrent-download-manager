@@ -1,106 +1,252 @@
 package com.example.dm
 
-import android.app.Activity
-import android.app.DownloadManager
-import android.content.Intent
+import android.app.*
+import android.content.*
+import android.graphics.*
 import android.net.Uri
-import android.os.Bundle
-import android.os.Environment
+import android.os.*
+import android.text.*
+import android.text.format.DateUtils
+import android.view.*
 import android.webkit.URLUtil
 import android.widget.*
-import org.libtorrent4j.SessionManager
-import org.libtorrent4j.SettingsPack
-import org.libtorrent4j.TorrentInfo
+import org.libtorrent4j.*
 import java.io.File
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
     private val session = SessionManager()
-    private lateinit var status: TextView
+    private val ui = Handler(Looper.getMainLooper())
+    private val items = LinkedHashMap<String, TorrentInfo>()
+    private val ticks = mutableListOf<() -> Unit>()
+    private val store by lazy { File(filesDir, "t").apply { mkdirs() } }
     private val saveDir by lazy { File(getExternalFilesDir(null), "torrents").apply { mkdirs() } }
+    private val prefs by lazy { getSharedPreferences("s", MODE_PRIVATE) }
+    private lateinit var body: LinearLayout
+    private lateinit var search: EditText
+    private var filter = 0
+    private var byProgress = false
+    private var open: String? = null
+    private var tab = 0
 
-    private fun show(text: String) = runOnUiThread { status.text = text }
+    private val loop = object : Runnable {
+        override fun run() { ticks.forEach { it() }; ui.postDelayed(this, 1000) }
+    }
 
-    private fun torrent(load: () -> ByteArray?) {
-        show("टॉरेंट की जानकारी ली जा रही है…")
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        search = EditText(this).apply { hint = "🔍 खोजें / ਖੋਜੋ"; setSingleLine() }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun afterTextChanged(s: Editable?) = render()
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+        })
+        body = column()
+        setContentView(column().apply {
+            fitsSystemWindows = true
+            setPadding(32, 16, 32, 16)
+            addView(search)
+            addView(ScrollView(this@MainActivity).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(button("＋ ਟੋਰੈਂਟ / ਲਿੰਕ ਜੋੜੋ") { addDialog() })
+        })
         thread {
-            try {
-                synchronized(session) { if (!session.isRunning) {
-                    session.start()
-                    session.applySettings(SettingsPack()
-                        .connectionsLimit(500)
-                        .downloadRateLimit(0)
-                        .apply { setEnableDht(true) })
-                } }
-                val data = load() ?: return@thread show("जानकारी नहीं मिली")
-                val info = TorrentInfo.bdecode(data)
-                session.download(info, saveDir)
-                while (!isDestroyed) {
-                    val s = session.find(info.infoHash())?.status()
-                    if (s != null) {
-                        show("${info.name()}: ${(s.progress() * 100).toInt()}%\n⬇ ${s.downloadPayloadRate() / 1024} KB/s, seeds: ${s.numSeeds()}\nसेव: $saveDir")
-                        if (s.isFinished) break
-                    }
-                    Thread.sleep(1000)
-                }
-            } catch (e: Exception) {
-                show("गड़बड़ी: ${e.message}")
-            }
+            session.start()
+            session.applySettings(SettingsPack().connectionsLimit(500).downloadRateLimit(0)
+                .apply { setEnableDht(true) })
+            store.listFiles()?.forEach { f -> runCatching { start(f.readBytes()) } }
         }
+        render()
+        ui.post(loop)
+    }
+
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+    private fun button(t: String, f: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } }
+    private fun label(t: String, size: Float = 14f) = TextView(this).apply { text = t; textSize = size; setPadding(0, 12, 0, 4) }
+    private fun live(f: () -> String) = label(f()).also { v -> ticks.add { v.text = f() } }
+    private fun bar(f: () -> Int) = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).also { v ->
+        v.max = 100; v.progress = f(); ticks.add { v.progress = f() } }
+    private fun tabs(names: List<String>, selected: Int, pick: (Int) -> Unit) = HorizontalScrollView(this).apply {
+        addView(LinearLayout(context).apply {
+            names.forEachIndexed { i, n -> addView(button(if (i == selected) "● $n" else n) { pick(i) }) }
+        })
+    }
+
+    private fun handle(hash: String) = items[hash]?.let { session.find(it.infoHash()) }
+    private fun paused(hash: String) = prefs.getBoolean("p$hash", false)
+    private fun skipped(hash: String) = prefs.getStringSet("x$hash", emptySet())!!
+
+    private fun size(n: Long) = when {
+        n >= 1L shl 30 -> "%.2f GB".format(n / 1073741824.0)
+        n >= 1L shl 20 -> "%.1f MB".format(n / 1048576.0)
+        else -> "${n / 1024} KB"
+    }
+
+    private fun summary(hash: String): String {
+        val s = handle(hash)?.status() ?: return "ਤਿਆਰ ਹੋ ਰਿਹਾ ਹੈ…"
+        val rate = s.downloadPayloadRate().toLong()
+        val left = s.totalWanted() - s.totalDone()
+        val state = if (paused(hash)) "Paused" else if (s.isFinished) "Seeding" else "Downloading"
+        val eta = if (rate > 0 && left > 0) " • ${DateUtils.formatElapsedTime(left / rate)}" else ""
+        return "$state • ${(s.progress() * 100).toInt()}%$eta • peers ${s.numPeers()}, seeds ${s.numSeeds()}\n" +
+            "${size(s.totalDone())}/${size(s.totalWanted())} • ⬇ ${size(rate)}/s ⬆ ${size(s.uploadPayloadRate().toLong())}/s"
+    }
+    private fun percent(hash: String) = ((handle(hash)?.status()?.progress() ?: 0f) * 100).toInt()
+
+    private fun toggle(hash: String) {
+        val h = handle(hash) ?: return
+        val pause = !paused(hash)
+        h.unsetFlags(TorrentFlags.AUTO_MANAGED)
+        if (pause) h.pause() else h.resume()
+        prefs.edit().putBoolean("p$hash", pause).apply()
+        render()
+    }
+
+    private fun render() {
+        ticks.clear()
+        body.removeAllViews()
+        val hash = open
+        search.visibility = if (hash == null || tab == 1) View.VISIBLE else View.GONE
+        if (hash == null) list() else details(hash)
+    }
+
+    private fun list() {
+        body.addView(tabs(listOf("All", "Queued", "Finished"), filter) { filter = it; render() })
+        body.addView(button(if (byProgress) "Sort: progress" else "Sort: name") { byProgress = !byProgress; render() })
+        val shown = items.keys.filter { h ->
+            val done = handle(h)?.status()?.isFinished == true
+            (filter == 0 || (filter == 2) == done) && items[h]!!.name().contains(search.text, true)
+        }.sortedBy { if (byProgress) "%03d".format(100 - percent(it)) else items[it]!!.name() }
+        if (shown.isEmpty()) body.addView(label("ਇੱਥੇ ਕੋਈ ਟੋਰੈਂਟ ਨਹੀਂ। ਹੇਠਲੇ ਬਟਨ ਨਾਲ ਜੋੜੋ।"))
+        shown.forEach { h ->
+            body.addView(label(items[h]!!.name(), 17f).apply { setOnClickListener { open = h; tab = 0; search.setText("") ; render() } })
+            body.addView(bar { percent(h) })
+            body.addView(live { summary(h) })
+            body.addView(button(if (paused(h)) "▶ Resume" else "⏸ Pause") { toggle(h) })
+        }
+    }
+
+    private fun details(hash: String) {
+        val info = items[hash]!!
+        body.addView(button("← ਵਾਪਸ") { open = null; search.setText(""); render() })
+        body.addView(label(info.name(), 18f))
+        body.addView(tabs(listOf("Status", "Files", "Trackers", "Pieces", "Details"), tab) { tab = it; search.setText(""); render() })
+        when (tab) {
+            0 -> {
+                body.addView(bar { percent(hash) })
+                body.addView(live { summary(hash) })
+                body.addView(live { "Uploaded: ${size(handle(hash)?.status()?.allTimeUpload() ?: 0L)}" })
+                body.addView(button(if (paused(hash)) "▶ Resume" else "⏸ Pause") { toggle(hash) })
+                body.addView(button("🗑 ਸੂਚੀ ਵਿੱਚੋਂ ਹਟਾਓ (ਫਾਈਲਾਂ ਰਹਿਣਗੀਆਂ)") {
+                    handle(hash)?.let { session.remove(it) }
+                    File(store, hash).delete(); items.remove(hash); open = null; render()
+                })
+            }
+            1 -> {
+                val files = info.files()
+                val shown = (0 until files.numFiles()).filter { files.fileName(it).contains(search.text, true) }
+                fun choose(ids: List<Int>, on: Boolean) {
+                    val h = handle(hash) ?: return
+                    val x = skipped(hash).toMutableSet()
+                    ids.forEach { i ->
+                        h.filePriority(i, if (on) Priority.DEFAULT else Priority.IGNORE)
+                        if (on) x.remove("$i") else x.add("$i")
+                    }
+                    prefs.edit().putStringSet("x$hash", x).apply()
+                }
+                body.addView(button("Select all") { choose(shown, true); render() })
+                body.addView(button("Select none") { choose(shown, false); render() })
+                shown.forEach { i ->
+                    body.addView(CheckBox(this).apply {
+                        text = "${files.fileName(i)} (${size(files.fileSize(i))})"
+                        isChecked = "$i" !in skipped(hash)
+                        setOnCheckedChangeListener { _, on -> choose(listOf(i), on) }
+                    })
+                    body.addView(bar {
+                        val done = handle(hash)?.fileProgress()?.getOrNull(i) ?: 0L
+                        (done * 100 / files.fileSize(i).coerceAtLeast(1)).toInt()
+                    })
+                }
+            }
+            2 -> handle(hash)?.trackers()?.forEach { body.addView(label(it.url())) }
+            3 -> {
+                val n = info.numPieces()
+                body.addView(live { "${handle(hash)?.status()?.numPieces() ?: 0}/$n pieces • ${size(info.pieceLength().toLong())}" })
+                val map = PieceMap(this, n) { handle(hash)?.havePiece(it) == true }
+                body.addView(map, LinearLayout.LayoutParams(-1, resources.displayMetrics.widthPixels))
+                ticks.add { map.invalidate() }
+            }
+            else -> body.addView(label("Size: ${size(info.totalSize())}\nFiles: ${info.numFiles()}\nHash: $hash\nSave: $saveDir").apply { setTextIsSelectable(true) })
+        }
+    }
+
+    private fun addDialog() {
+        val input = EditText(this).apply { hint = "magnet ਜਾਂ http ਲਿੰਕ" }
+        AlertDialog.Builder(this).setTitle("ਜੋੜੋ").setView(input)
+            .setPositiveButton("ਡਾਊਨਲੋਡ") { _, _ -> addLink(input.text.toString().trim()) }
+            .setNeutralButton(".torrent ਫਾਈਲ") { _, _ ->
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1)
+            }
+            .setNegativeButton("HTTP ਸੂਚੀ") { _, _ -> startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+            .show()
+    }
+
+    private fun toast(t: String) = runOnUiThread { Toast.makeText(this, t, Toast.LENGTH_LONG).show() }
+
+    private fun addLink(link: String) {
+        if (link.startsWith("magnet:")) {
+            toast("ਜਾਣਕਾਰੀ ਲਈ ਜਾ ਰਹੀ ਹੈ…")
+            thread {
+                runCatching { start(session.fetchMagnet(link, 60, cacheDir)!!) }
+                    .onFailure { toast("Magnet ਨਹੀਂ ਖੁੱਲ੍ਹਿਆ") }
+            }
+        } else if (URLUtil.isNetworkUrl(link)) {
+            val name = URLUtil.guessFileName(link, null, null)
+            getSystemService(DownloadManager::class.java).enqueue(DownloadManager.Request(Uri.parse(link))
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name))
+        } else toast("ਗਲਤ ਲਿੰਕ")
+    }
+
+    private fun start(data: ByteArray) {
+        val info = TorrentInfo.bdecode(data)
+        val hash = info.infoHash().toHex()
+        File(store, hash).writeBytes(data)
+        session.download(info, saveDir)
+        var h = session.find(info.infoHash())
+        var tries = 0
+        while (h == null && tries++ < 50) { Thread.sleep(100); h = session.find(info.infoHash()) }
+        skipped(hash).forEach { h?.filePriority(it.toInt(), Priority.IGNORE) }
+        if (paused(hash)) h?.let { it.unsetFlags(TorrentFlags.AUTO_MANAGED); it.pause() }
+        runOnUiThread { items[hash] = info; render() }
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         val uri = data?.data ?: return
-        if (result == RESULT_OK) torrent { contentResolver.openInputStream(uri)?.use { it.readBytes() } }
+        thread {
+            runCatching { start(contentResolver.openInputStream(uri)!!.use { it.readBytes() }) }
+                .onFailure { toast("ਇਹ .torrent ਫਾਈਲ ਨਹੀਂ ਖੁੱਲ੍ਹੀ") }
+        }
     }
 
     override fun onDestroy() {
         super.onDestroy()
-        thread { synchronized(session) { if (session.isRunning) session.stop() } }
+        ui.removeCallbacks(loop)
+        thread { session.stop() }
     }
+}
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val url = EditText(this).apply { hint = "ਡਾਊਨਲੋਡ ਲਿੰਕ ਪੇਸਟ ਕਰੋ" }
-        val start = Button(this).apply { text = "ਡਾਊਨਲੋਡ ਕਰੋ" }
-        val list = Button(this).apply { text = "ਡਾਊਨਲੋਡ ਵੇਖੋ" }
-
-        start.setOnClickListener {
-            val link = url.text.toString().trim()
-            if (link.startsWith("magnet:")) {
-                torrent { session.fetchMagnet(link, 60, cacheDir) }
-                return@setOnClickListener
-            }
-            if (!URLUtil.isNetworkUrl(link)) {
-                url.error = "http ਜਾਂ https ਲਿੰਕ ਪਾਓ"
-                return@setOnClickListener
-            }
-            val name = URLUtil.guessFileName(link, null, null)
-            val request = DownloadManager.Request(Uri.parse(link))
-                .setTitle(name)
-                .setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-            getSystemService(DownloadManager::class.java).enqueue(request)
-            Toast.makeText(this, "ਡਾਊਨਲੋਡ ਸ਼ੁਰੂ ਹੋਇਆ", Toast.LENGTH_SHORT).show()
-            url.text.clear()
+class PieceMap(c: Context, private val n: Int, private val have: (Int) -> Boolean) : View(c) {
+    private val paint = Paint()
+    override fun onDraw(canvas: Canvas) {
+        val cells = minOf(n, 600)
+        val side = width / 25f
+        for (i in 0 until cells) {
+            val done = (i * n / cells until (i + 1) * n / cells).all(have)
+            paint.color = if (done) Color.rgb(46, 160, 67) else Color.GRAY
+            val x = i % 25 * side
+            val y = i / 25 * side
+            canvas.drawRect(x, y, x + side - 3, y + side - 3, paint)
         }
-        list.setOnClickListener {
-            startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS))
-        }
-
-        status = TextView(this)
-        val pick = Button(this).apply { text = ".torrent फ़ाइल चुनें" }
-        pick.setOnClickListener {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
-                .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), 1)
-        }
-
-        setContentView(LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            fitsSystemWindows = true
-            setPadding(48, 48, 48, 48)
-            addView(url); addView(start); addView(list); addView(pick); addView(status)
-        })
     }
 }
