@@ -32,7 +32,7 @@ class MainActivity : Activity() {
     private lateinit var heading: TextView
     private lateinit var back: View
     private lateinit var fab: View
-    private val pages = listOf("Status", "Files", "Trackers", "Pieces", "Details")
+    private val pages = listOf("Details", "Status", "Files", "Trackers", "Peers", "Pieces")
     private val swipe by lazy {
         GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
@@ -74,15 +74,15 @@ class MainActivity : Activity() {
         })
         body = column()
         val header = LinearLayout(this).apply {
-            setBackgroundColor(accent)
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(4), dp(4), dp(4))
-            back = flat("←") { onBackPressed() }.apply { setTextColor(Color.WHITE); textSize = 22f; contentDescription = "ਵਾਪਸ" }
-            addView(back, LinearLayout.LayoutParams(dp(56), dp(48)))
+            back = icon(android.R.drawable.ic_media_previous, "ਵਾਪਸ") { onBackPressed() }
+            addView(back, LinearLayout.LayoutParams(dp(48), dp(48)))
             heading = TextView(context).apply {
-                textSize = 20f; setTextColor(Color.WHITE); maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(12), 0, 0, 0) }
+                textSize = 20f; setTextColor(fg); maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(12), 0, 0, 0) }
             addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(flat("⚙") { settings() }.apply { setTextColor(Color.WHITE); textSize = 22f }, LinearLayout.LayoutParams(dp(56), dp(48)))
+            actions = LinearLayout(context)
+            addView(actions)
         }
         val main = column().apply {
             addView(header, LinearLayout.LayoutParams(-1, -2))
@@ -90,17 +90,16 @@ class MainActivity : Activity() {
             addView(ScrollView(this@MainActivity).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         val add = TextView(this).apply {
-            text = "+"; textSize = 30f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
-            contentDescription = "ਟੋਰੈਂਟ ਜਾਂ ਲਿੰਕ ਜੋੜੋ"
-            background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(accent) }
-            elevation = dp(6).toFloat()
+            text = "+   Add torrent"; textSize = 15f; gravity = Gravity.CENTER; setTextColor(if (dark) Color.BLACK else Color.WHITE)
+            setTypeface(null, Typeface.BOLD); setPadding(dp(20), 0, dp(22), 0)
+            background = round(accent, 18); elevation = dp(6).toFloat()
             setOnClickListener { addDialog() }
         }
         fab = add
         setContentView(FrameLayout(this).apply {
             fitsSystemWindows = true
             addView(main, FrameLayout.LayoutParams(-1, -1))
-            addView(add, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(20), dp(20)) })
+            addView(add, FrameLayout.LayoutParams(-2, dp(56), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(20), dp(20)) })
         })
         thread {
             synchronized(session) { if (!session.isRunning) session.start() }
@@ -116,14 +115,67 @@ class MainActivity : Activity() {
         ui.post(loop)
     }
 
-    private val accent = Color.rgb(0, 105, 92)
+    private val dark get() = prefs.getBoolean("dark", false)
+    private val accent get() = if (dark) Color.rgb(77, 208, 190) else Color.rgb(0, 105, 92)
+    private val fg get() = if (dark) Color.WHITE else Color.rgb(32, 32, 32)
+    private val soft get() = Color.argb(32, 128, 128, 128)
+    private var searching = false
+    private lateinit var actions: LinearLayout
+    private fun round(c: Int, r: Int) = android.graphics.drawable.GradientDrawable().apply { setColor(c); cornerRadius = dp(r).toFloat() }
+    private fun tint(c: Int) = android.content.res.ColorStateList.valueOf(c)
+    private fun icon(res: Int, desc: String, f: (View) -> Unit) = ImageButton(this).apply {
+        setImageResource(res); imageTintList = tint(fg); contentDescription = desc
+        val v = android.util.TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, v, true)
+        setBackgroundResource(v.resourceId); setOnClickListener { f(it) }
+    }
+    private fun line() = View(this).apply { setBackgroundColor(soft); layoutParams = LinearLayout.LayoutParams(-1, dp(1)) }
+    private fun tabRow(names: List<String>, sel: Int, equal: Boolean, pick: (Int) -> Unit) = LinearLayout(this).apply {
+        names.forEachIndexed { i, n -> addView(column().apply {
+            addView(TextView(context).apply {
+                text = n.uppercase(); textSize = 13f; gravity = Gravity.CENTER; setPadding(dp(16), dp(14), dp(16), dp(11))
+                setTextColor(if (i == sel) accent else fg); setTypeface(null, Typeface.BOLD)
+            }, LinearLayout.LayoutParams(-1, -2))
+            addView(View(context).apply { setBackgroundColor(if (i == sel) accent else Color.TRANSPARENT) }, LinearLayout.LayoutParams(-1, dp(3)))
+            setOnClickListener { pick(i) }
+        }, LinearLayout.LayoutParams(if (equal) 0 else -2, -2, if (equal) 1f else 0f)) }
+    }
+    private fun menu(anchor: View) = PopupMenu(this, anchor).apply {
+        val hash = open
+        val names = if (hash == null) listOf("Resume all", "Pause all", "Settings")
+            else listOf("Sequential download", "Move to Downloads", "Force reannounce", "Remove (keep files)")
+        names.forEachIndexed { i, n -> menu.add(0, i, i, n) }
+        setOnMenuItemClickListener { m ->
+            if (hash == null) {
+                if (m.itemId == 2) settings() else {
+                    items.keys.filter { paused(it) == (m.itemId == 0) }.forEach { toggle(it) }
+                }
+            } else when (m.itemId) {
+                0 -> {
+                    val on = !prefs.getBoolean("q$hash", false)
+                    handle(hash)?.let { if (on) it.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) else it.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) }
+                    prefs.edit().putBoolean("q$hash", on).apply(); toast("Sequential: " + if (on) "ON" else "OFF")
+                }
+                1 -> if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
+                    val to = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DownloadManager").apply { mkdirs() }
+                    handle(hash)?.let { it.moveStorage(to.path); prefs.edit().putString("d$hash", to.path).apply() }
+                } else toast("ਪਹਿਲਾਂ Settings ਵਿੱਚ folder permission ਦਿਓ")
+                2 -> handle(hash)?.forceReannounce()
+                else -> {
+                    handle(hash)?.let { session.remove(it) }
+                    File(store, hash).delete(); items.remove(hash); open = null; render()
+                }
+            }
+            true
+        }
+    }.show()
     private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
     private fun flat(t: String, f: () -> Unit) = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
         text = t; isAllCaps = false; setOnClickListener { f() } }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun button(t: String, f: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } }
     private fun label(t: String, size: Float = 14f) = TextView(this).apply { text = t; textSize = size; setPadding(0, 12, 0, 4) }
-    private fun live(f: () -> String) = label(f()).also { v -> ticks.add { v.text = f() } }
+    private fun live(f: () -> CharSequence) = label(f()).also { v -> ticks.add { v.text = f() } }
     private fun bar(f: () -> Int) = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).also { v ->
         v.max = 100; v.progress = f(); ticks.add { v.progress = f() } }
     private fun tabs(names: List<String>, selected: Int, pick: (Int) -> Unit) = HorizontalScrollView(this).apply {
@@ -141,14 +193,20 @@ class MainActivity : Activity() {
         else -> "${n / 1024} KB"
     }
 
-    private fun summary(hash: String): String {
-        val s = handle(hash)?.status() ?: return "ਤਿਆਰ ਹੋ ਰਿਹਾ ਹੈ…"
-        val rate = s.downloadPayloadRate().toLong()
-        val left = s.totalWanted() - s.totalDone()
-        val state = if (paused(hash)) "Paused" else if (s.isFinished) "Seeding" else "Downloading"
-        val eta = if (rate > 0 && left > 0) " • ${DateUtils.formatElapsedTime(left / rate)}" else ""
-        return "$state • ${(s.progress() * 100).toInt()}%$eta • peers ${s.numPeers()}, seeds ${s.numSeeds()}\n" +
-            "${size(s.totalDone())}/${size(s.totalWanted())} • ⬇ ${size(rate)}/s ⬆ ${size(s.uploadPayloadRate().toLong())}/s"
+    private fun state(hash: String) = if (paused(hash)) "Paused"
+        else if (handle(hash)?.status()?.isFinished == true) "Seeding" else "Downloading"
+    private fun eta(hash: String): String {
+        val t = handle(hash)?.status() ?: return ""
+        val rate = t.downloadPayloadRate().toLong(); val left = t.totalWanted() - t.totalDone()
+        return if (rate > 0 && left > 0) " • ${DateUtils.formatElapsedTime(left / rate)}" else ""
+    }
+    private fun summary(hash: String): CharSequence {
+        val t = handle(hash)?.status() ?: return "ਤਿਆਰ ਹੋ ਰਿਹਾ ਹੈ…"
+        val up = t.isFinished
+        val speed = size((if (up) t.uploadPayloadRate() else t.downloadPayloadRate()).toLong()) + "/s " + if (up) "↑" else "↓"
+        val text = "${state(hash)} • ${percent(hash)}%${eta(hash)} • ${t.numSeeds()}/${t.numPeers()}\n${size(t.totalDone())}/${size(t.totalWanted())} • $speed"
+        return SpannableString(text).apply {
+            setSpan(android.text.style.StyleSpan(Typeface.BOLD), text.length - speed.length, text.length, 0) }
     }
     private fun percent(hash: String) = ((handle(hash)?.status()?.progress() ?: 0f) * 100).toInt()
 
@@ -165,23 +223,27 @@ class MainActivity : Activity() {
         ticks.clear()
         body.removeAllViews()
         val hash = open
-        search.visibility = if (hash == null || tab == 1) View.VISIBLE else View.GONE
+        search.visibility = if ((hash == null && searching) || (hash != null && tab == 2)) View.VISIBLE else View.GONE
         back.visibility = if (hash == null) View.GONE else View.VISIBLE
         fab.visibility = if (hash == null) View.VISIBLE else View.GONE
         heading.text = if (hash == null) "Download Manager" else items[hash]!!.name()
+        actions.removeAllViews()
+        fun act(res: Int, d: String, f: (View) -> Unit) = actions.addView(icon(res, d, f), LinearLayout.LayoutParams(dp(48), dp(48)))
+        if (hash == null) {
+            act(android.R.drawable.ic_menu_search, "Search") { searching = !searching; if (!searching) search.setText(""); render() }
+            act(android.R.drawable.ic_menu_add, "Add link") { addDialog() }
+            act(android.R.drawable.ic_menu_sort_by_size, "Sort") { byProgress = !byProgress; toast(if (byProgress) "Sort: progress" else "Sort: name"); render() }
+        } else {
+            act(if (paused(hash)) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause, "Pause or resume") { toggle(hash) }
+            act(android.R.drawable.ic_popup_sync, "Recheck") { handle(hash)?.forceRecheck() }
+        }
+        act(android.R.drawable.ic_menu_more, "Menu") { menu(it) }
         if (hash == null) list() else details(hash)
     }
 
     private fun list() {
-        val top = LinearLayout(this)
-        listOf("All", "Queued", "Finished").forEachIndexed { i, n ->
-            top.addView(flat(n) { filter = i; render() }.apply {
-                if (i == filter) { setTextColor(accent); setTypeface(null, Typeface.BOLD) }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-        }
-        body.addView(top)
-        body.addView(flat(if (byProgress) "Sort: progress" else "Sort: name") { byProgress = !byProgress; render() },
-            LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.END })
+        body.addView(tabRow(listOf("All", "Queued", "Finished"), filter, true) { filter = it; render() })
+        body.addView(line())
         val shown = items.keys.filter { h ->
             val done = handle(h)?.status()?.isFinished == true
             (filter == 0 || (filter == 2) == done) && items[h]!!.name().contains(search.text, true)
@@ -195,59 +257,56 @@ class MainActivity : Activity() {
                 addView(bar { percent(h) }.apply { progressTintList = android.content.res.ColorStateList.valueOf(accent) })
                 addView(live { summary(h) }.apply { textSize = 12f })
             }
-            val row = LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL
+            val play = paused(h)
+            val button = icon(if (play) android.R.drawable.ic_media_play else android.R.drawable.ic_media_pause, if (play) "Resume" else "Pause") { toggle(h) }
+            button.background = round(if (play) accent else soft, 28)
+            button.imageTintList = tint(if (play) Color.WHITE else accent)
+            body.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), 0, 0, 0)
+                addView(button, LinearLayout.LayoutParams(dp(48), dp(48)))
                 addView(info, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(flat(if (paused(h)) "▶" else "⏸") { toggle(h) }.apply {
-                    textSize = 20f; contentDescription = if (paused(h)) "Resume" else "Pause"
-                }, LinearLayout.LayoutParams(dp(56), dp(56)))
-            }
-            body.addView(row)
-            body.addView(View(this).apply { setBackgroundColor(Color.argb(40, 128, 128, 128)) }, LinearLayout.LayoutParams(-1, dp(1)))
+            })
+            body.addView(line())
         }
         body.addView(View(this), LinearLayout.LayoutParams(-1, dp(96)))
     }
 
     private fun details(hash: String) {
         val info = items[hash]!!
-        val strip = LinearLayout(this)
-        pages.forEachIndexed { i, n ->
-            strip.addView(column().apply {
-                addView(flat(n) { tab = i; search.setText(""); render() }.apply {
-                    if (i == tab) { setTextColor(accent); setTypeface(null, Typeface.BOLD) }
-                })
-                addView(View(context).apply { setBackgroundColor(if (i == tab) accent else Color.TRANSPARENT) },
-                    LinearLayout.LayoutParams(-1, dp(3)))
-            })
-        }
-        val scroller = HorizontalScrollView(this).apply { addView(strip) }
+        val strip = tabRow(pages, tab, false) { tab = it; search.setText(""); render() }
+        val scroller = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(strip) }
         body.addView(scroller)
+        body.addView(line())
         scroller.post { strip.getChildAt(tab)?.let { scroller.scrollTo((it.left - dp(48)).coerceAtLeast(0), 0) } }
+        fun stat(a: String, x: () -> String, b: String, y: () -> String) {
+            body.addView(LinearLayout(this).apply {
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                listOf(a to x, b to y).forEachIndexed { i, p -> addView(column().apply {
+                    gravity = if (i == 0) Gravity.START else Gravity.END
+                    addView(label(p.first.uppercase(), 12f).apply { setTextColor(accent); setTypeface(null, Typeface.BOLD); gravity = if (i == 0) Gravity.START else Gravity.END })
+                    addView(live { p.second() }.apply { gravity = if (i == 0) Gravity.START else Gravity.END })
+                }, LinearLayout.LayoutParams(0, -2, 1f)) }
+            })
+            body.addView(line())
+        }
+        fun st() = handle(hash)?.status()
         when (tab) {
-            0 -> {
-                body.addView(bar { percent(hash) })
-                body.addView(live { summary(hash) })
-                body.addView(live { "Uploaded: ${size(handle(hash)?.status()?.allTimeUpload() ?: 0L)}" })
-                body.addView(button(if (paused(hash)) "▶ Resume" else "⏸ Pause") { toggle(hash) })
-                body.addView(button("ਲੜੀਵਾਰ (sequential): ${if (prefs.getBoolean("q$hash", false)) "ON" else "OFF"}") {
-                    val on = !prefs.getBoolean("q$hash", false)
-                    handle(hash)?.let { if (on) it.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) else it.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) }
-                    prefs.edit().putBoolean("q$hash", on).apply(); render()
-                })
-                body.addView(button("Downloads ਫੋਲਡਰ ਵਿੱਚ move ਕਰੋ") {
-                    if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
-                        val to = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DownloadManager").apply { mkdirs() }
-                        handle(hash)?.let { it.moveStorage(to.path); prefs.edit().putString("d$hash", to.path).apply(); toast("Move ਸ਼ੁਰੂ ਹੋਇਆ") }
-                    } else toast("ਪਹਿਲਾਂ Settings ਵਿੱਚ Downloads ਫੋਲਡਰ ਦੀ permission ਦਿਓ")
-                })
-                body.addView(button("Force recheck") { handle(hash)?.forceRecheck() })
-                body.addView(button("Force reannounce") { handle(hash)?.forceReannounce() })
-                body.addView(button("🗑 ਸੂਚੀ ਵਿੱਚੋਂ ਹਟਾਓ (ਫਾਈਲਾਂ ਰਹਿਣਗੀਆਂ)") {
-                    handle(hash)?.let { session.remove(it) }
-                    File(store, hash).delete(); items.remove(hash); open = null; render()
-                })
-            }
+            0 -> body.addView(label("Size: ${size(info.totalSize())}\nFiles: ${info.numFiles()}\nHash: $hash\nSave: ${dirOf(hash)}").apply {
+                setTextIsSelectable(true); setPadding(dp(16), dp(16), dp(16), 0) })
             1 -> {
+                body.addView(column().apply {
+                    background = round(soft, 16); setPadding(dp(16), dp(12), dp(16), dp(12))
+                    addView(label(info.name(), 18f).apply { gravity = Gravity.CENTER; setTextColor(accent) })
+                    addView(live { "${state(hash)}   ${"%.1f".format((st()?.progress() ?: 0f) * 100)}%" })
+                    addView(bar { percent(hash) }.apply { progressTintList = tint(accent) })
+                    addView(live { "${size((st()?.downloadPayloadRate() ?: 0).toLong())}/s ↓ • ${size((st()?.uploadPayloadRate() ?: 0).toLong())}/s ↑${eta(hash)}" })
+                }, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(16), dp(16), dp(16), dp(8)) })
+                stat("Downloaded", { "${size(st()?.totalDone() ?: 0L)}/${size(st()?.totalWanted() ?: 0L)}" }, "Uploaded", { size(st()?.allTimeUpload() ?: 0L) })
+                stat("Leechers", { "${st()?.let { it.numPeers() - it.numSeeds() } ?: 0}" }, "Seeders", { "${st()?.numSeeds() ?: 0}" })
+                stat("Share ratio", { "%.2f".format((st()?.allTimeUpload() ?: 0L).toDouble() / (st()?.allTimeDownload() ?: 0L).coerceAtLeast(1)) },
+                    "Pieces", { "${st()?.numPieces() ?: 0}/${info.numPieces()}" })
+            }
+            2 -> {
                 val files = info.files()
                 val shown = (0 until files.numFiles()).filter { files.fileName(it).contains(search.text, true) }
                 fun choose(ids: List<Int>, p: Int) {
@@ -260,21 +319,33 @@ class MainActivity : Activity() {
                 fun ask(ids: List<Int>) {
                     AlertDialog.Builder(this).setTitle("Priority").setItems(levels) { _, p -> choose(ids, p) }.show()
                 }
-                body.addView(button("Select all") { choose(shown, 2) })
-                body.addView(button("Select none") { choose(shown, 0) })
-                body.addView(button("ਸਾਰੀਆਂ ਦੀ priority") { ask(shown) })
+                body.addView(LinearLayout(this).apply {
+                    addView(flat("Select all") { choose(shown, 2) }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(flat("Select none") { choose(shown, 0) }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(flat("Priority") { ask(shown) }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
                 shown.forEach { i ->
-                    body.addView(label("${files.fileName(i)} (${size(files.fileSize(i))})"))
-                    body.addView(bar {
-                        val done = handle(hash)?.fileProgress()?.getOrNull(i) ?: 0L
-                        (done * 100 / files.fileSize(i).coerceAtLeast(1)).toInt()
+                    fun done() = handle(hash)?.fileProgress()?.getOrNull(i) ?: 0L
+                    val text = column().apply {
+                        addView(label(files.fileName(i), 15f))
+                        addView(bar { (done() * 100 / files.fileSize(i).coerceAtLeast(1)).toInt() }.apply { progressTintList = tint(accent) })
+                        addView(live { "${size(done())}/${size(files.fileSize(i))} • ${levels[level(hash, i)]}" }.apply { textSize = 12f })
+                        setOnClickListener {
+                            AlertDialog.Builder(this@MainActivity).setItems(arrayOf("ਖੋਲ੍ਹੋ", "Stream", "Priority")) { _, w ->
+                                if (w == 2) ask(listOf(i)) else openFile(hash, i, w == 1) }.show()
+                        }
+                    }
+                    body.addView(LinearLayout(this).apply {
+                        gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(6), dp(8), dp(6))
+                        addView(text, LinearLayout.LayoutParams(0, -2, 1f))
+                        addView(CheckBox(context).apply {
+                            isChecked = level(hash, i) > 0; buttonTintList = tint(accent)
+                            setOnClickListener { choose(listOf(i), if (isChecked) 2 else 0) }
+                        })
                     })
-                    body.addView(button("Priority: ${levels[level(hash, i)]}") { ask(listOf(i)) })
-                    body.addView(button("📂 ਖੋਲ੍ਹੋ") { openFile(hash, i, false) })
-                    body.addView(button("▶ Stream") { openFile(hash, i, true) })
                 }
             }
-            2 -> {
+            3 -> {
                 body.addView(button("＋ Tracker ਜੋੜੋ") {
                     val e = EditText(this)
                     AlertDialog.Builder(this).setTitle("Tracker URL").setView(e).setPositiveButton("ਜੋੜੋ") { _, _ ->
@@ -282,14 +353,26 @@ class MainActivity : Activity() {
                 })
                 handle(hash)?.trackers()?.forEach { body.addView(label(it.url())) }
             }
-            3 -> {
+            4 -> {
+                val list = column().apply { setPadding(dp(16), 0, dp(16), 0) }
+                fun fill() {
+                    list.removeAllViews()
+                    val peers = handle(hash)?.peerInfo() ?: return
+                    if (peers.isEmpty()) list.addView(label("ਅਜੇ ਕੋਈ peer ਨਹੀਂ"))
+                    peers.take(50).forEach { p ->
+                        list.addView(label("${p.client().ifEmpty { "Unknown" }}\n${size(p.downSpeed().toLong())}/s ↓ • ${size(p.upSpeed().toLong())}/s ↑"))
+                        list.addView(line())
+                    }
+                }
+                fill(); ticks.add { fill() }; body.addView(list)
+            }
+            5 -> {
                 val n = info.numPieces()
                 body.addView(live { "${handle(hash)?.status()?.numPieces() ?: 0}/$n pieces • ${size(info.pieceLength().toLong())}" })
                 val map = PieceMap(this, n) { handle(hash)?.havePiece(it) == true }
                 body.addView(map, LinearLayout.LayoutParams(-1, resources.displayMetrics.widthPixels))
                 ticks.add { map.invalidate() }
             }
-            else -> body.addView(label("Size: ${size(info.totalSize())}\nFiles: ${info.numFiles()}\nHash: $hash\nSave: ${dirOf(hash)}").apply { setTextIsSelectable(true) })
         }
     }
 
@@ -335,7 +418,7 @@ class MainActivity : Activity() {
         (0 until info.numFiles()).forEach { h?.filePriority(it, priorities[level(hash, it)]) }
         if (prefs.getBoolean("q$hash", false)) h?.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
         if (paused(hash)) h?.let { it.unsetFlags(TorrentFlags.AUTO_MANAGED); it.pause() }
-        runOnUiThread { items[hash] = info; if (isNew) { open = hash; tab = 1 }; render() }
+        runOnUiThread { items[hash] = info; if (isNew) { open = hash; tab = 2 }; render() }
     }
 
     private fun openFile(uri: Uri) = thread {
@@ -441,7 +524,7 @@ class PieceMap(c: Context, private val n: Int, private val have: (Int) -> Boolea
         val side = width / 25f
         for (i in 0 until cells) {
             val done = (i * n / cells until (i + 1) * n / cells).all(have)
-            paint.color = if (done) Color.rgb(46, 160, 67) else Color.GRAY
+            paint.color = if (done) Color.rgb(0, 150, 199) else Color.argb(50, 128, 128, 128)
             val x = i % 25 * side
             val y = i / 25 * side
             canvas.drawRect(x, y, x + side - 3, y + side - 3, paint)
