@@ -46,6 +46,7 @@ class MainActivity : Activity() {
     }
 
     override fun onCreate(b: Bundle?) {
+        setTheme(if (prefs.getBoolean("dark", false)) android.R.style.Theme_Material_NoActionBar else android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(b)
         search = EditText(this).apply { hint = "🔍 खोजें / ਖੋਜੋ"; setSingleLine() }
         search.addTextChangedListener(object : TextWatcher {
@@ -54,12 +55,30 @@ class MainActivity : Activity() {
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
         })
         body = column()
-        setContentView(column().apply {
-            fitsSystemWindows = true
-            setPadding(32, 16, 32, 16)
-            addView(search)
+        val header = LinearLayout(this).apply {
+            setBackgroundColor(accent)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(4), dp(4), dp(4))
+            addView(TextView(context).apply { text = "Download Manager"; textSize = 20f; setTextColor(Color.WHITE) },
+                LinearLayout.LayoutParams(0, -2, 1f))
+            addView(flat("⚙") { settings() }.apply { setTextColor(Color.WHITE); textSize = 22f }, LinearLayout.LayoutParams(dp(56), dp(48)))
+        }
+        val main = column().apply {
+            addView(header, LinearLayout.LayoutParams(-1, -2))
+            addView(search.apply { setPadding(dp(16), dp(12), dp(16), dp(12)) })
             addView(ScrollView(this@MainActivity).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
-            addView(button("＋ ਟੋਰੈਂਟ / ਲਿੰਕ ਜੋੜੋ") { addDialog() })
+        }
+        val add = TextView(this).apply {
+            text = "+"; textSize = 30f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
+            contentDescription = "ਟੋਰੈਂਟ ਜਾਂ ਲਿੰਕ ਜੋੜੋ"
+            background = android.graphics.drawable.GradientDrawable().apply { shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(accent) }
+            elevation = dp(6).toFloat()
+            setOnClickListener { addDialog() }
+        }
+        setContentView(FrameLayout(this).apply {
+            fitsSystemWindows = true
+            addView(main, FrameLayout.LayoutParams(-1, -1))
+            addView(add, FrameLayout.LayoutParams(dp(60), dp(60), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(20), dp(20)) })
         })
         thread {
             synchronized(session) { if (!session.isRunning) session.start() }
@@ -75,6 +94,10 @@ class MainActivity : Activity() {
         ui.post(loop)
     }
 
+    private val accent = Color.rgb(0, 105, 92)
+    private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+    private fun flat(t: String, f: () -> Unit) = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+        text = t; isAllCaps = false; setOnClickListener { f() } }
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
     private fun button(t: String, f: () -> Unit) = Button(this).apply { text = t; isAllCaps = false; setOnClickListener { f() } }
     private fun label(t: String, size: Float = 14f) = TextView(this).apply { text = t; textSize = size; setPadding(0, 12, 0, 4) }
@@ -125,25 +148,39 @@ class MainActivity : Activity() {
     }
 
     private fun list() {
-        body.addView(button("⚙ Settings") { settings() })
-        body.addView(tabs(listOf("All", "Queued", "Finished"), filter) { filter = it; render() })
-        body.addView(button(if (byProgress) "Sort: progress" else "Sort: name") { byProgress = !byProgress; render() })
+        val top = LinearLayout(this)
+        listOf("All", "Queued", "Finished").forEachIndexed { i, n ->
+            top.addView(flat(n) { filter = i; render() }.apply {
+                if (i == filter) { setTextColor(accent); setTypeface(null, Typeface.BOLD) }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        body.addView(top)
+        body.addView(flat(if (byProgress) "Sort: progress" else "Sort: name") { byProgress = !byProgress; render() },
+            LinearLayout.LayoutParams(-2, -2).apply { gravity = Gravity.END })
         val shown = items.keys.filter { h ->
             val done = handle(h)?.status()?.isFinished == true
             (filter == 0 || (filter == 2) == done) && items[h]!!.name().contains(search.text, true)
         }.sortedBy { if (byProgress) "%03d".format(100 - percent(it)) else items[it]!!.name() }
-        if (shown.isEmpty()) body.addView(label("ਇੱਥੇ ਕੋਈ ਟੋਰੈਂਟ ਨਹੀਂ। ਹੇਠਲੇ ਬਟਨ ਨਾਲ ਜੋੜੋ।"))
+        if (shown.isEmpty()) body.addView(label("ਇੱਥੇ ਕੋਈ ਟੋਰੈਂਟ ਨਹੀਂ। ਹੇਠਾਂ + ਦਬਾ ਕੇ ਜੋੜੋ।").apply { setPadding(dp(16), dp(32), dp(16), 0) })
         shown.forEach { h ->
-            val card = column().apply {
-                setPadding(32, 16, 32, 16)
-                background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.WHITE); cornerRadius = 32f }
+            val info = column().apply {
+                setPadding(dp(16), dp(10), dp(4), dp(10))
+                setOnClickListener { open = h; tab = 0; search.setText(""); render() }
+                addView(label(items[h]!!.name(), 16f).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+                addView(bar { percent(h) }.apply { progressTintList = android.content.res.ColorStateList.valueOf(accent) })
+                addView(live { summary(h) }.apply { textSize = 12f })
             }
-            body.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = 20 })
-            card.addView(label(items[h]!!.name(), 17f).apply { setOnClickListener { open = h; tab = 0; search.setText("") ; render() } })
-            card.addView(bar { percent(h) })
-            card.addView(live { summary(h) })
-            card.addView(button(if (paused(h)) "▶ Resume" else "⏸ Pause") { toggle(h) })
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(info, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(flat(if (paused(h)) "▶" else "⏸") { toggle(h) }.apply {
+                    textSize = 20f; contentDescription = if (paused(h)) "Resume" else "Pause"
+                }, LinearLayout.LayoutParams(dp(56), dp(56)))
+            }
+            body.addView(row)
+            body.addView(View(this).apply { setBackgroundColor(Color.argb(40, 128, 128, 128)) }, LinearLayout.LayoutParams(-1, dp(1)))
         }
+        body.addView(View(this), LinearLayout.LayoutParams(-1, dp(96)))
     }
 
     private fun details(hash: String) {
@@ -161,6 +198,12 @@ class MainActivity : Activity() {
                     val on = !prefs.getBoolean("q$hash", false)
                     handle(hash)?.let { if (on) it.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) else it.unsetFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD) }
                     prefs.edit().putBoolean("q$hash", on).apply(); render()
+                })
+                body.addView(button("Downloads ਫੋਲਡਰ ਵਿੱਚ move ਕਰੋ") {
+                    if (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()) {
+                        val to = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DownloadManager").apply { mkdirs() }
+                        handle(hash)?.let { it.moveStorage(to.path); prefs.edit().putString("d$hash", to.path).apply(); toast("Move ਸ਼ੁਰੂ ਹੋਇਆ") }
+                    } else toast("ਪਹਿਲਾਂ Settings ਵਿੱਚ Downloads ਫੋਲਡਰ ਦੀ permission ਦਿਓ")
                 })
                 body.addView(button("Force recheck") { handle(hash)?.forceRecheck() })
                 body.addView(button("Force reannounce") { handle(hash)?.forceReannounce() })
@@ -192,6 +235,8 @@ class MainActivity : Activity() {
                         (done * 100 / files.fileSize(i).coerceAtLeast(1)).toInt()
                     })
                     body.addView(button("Priority: ${levels[level(hash, i)]}") { ask(listOf(i)) })
+                    body.addView(button("📂 ਖੋਲ੍ਹੋ") { openFile(hash, i, false) })
+                    body.addView(button("▶ Stream") { openFile(hash, i, true) })
                 }
             }
             2 -> {
@@ -209,7 +254,7 @@ class MainActivity : Activity() {
                 body.addView(map, LinearLayout.LayoutParams(-1, resources.displayMetrics.widthPixels))
                 ticks.add { map.invalidate() }
             }
-            else -> body.addView(label("Size: ${size(info.totalSize())}\nFiles: ${info.numFiles()}\nHash: $hash\nSave: $saveDir").apply { setTextIsSelectable(true) })
+            else -> body.addView(label("Size: ${size(info.totalSize())}\nFiles: ${info.numFiles()}\nHash: $hash\nSave: ${dirOf(hash)}").apply { setTextIsSelectable(true) })
         }
     }
 
@@ -247,7 +292,8 @@ class MainActivity : Activity() {
         val info = TorrentInfo.bdecode(data)
         val hash = info.infoHash().toHex()
         File(store, hash).writeBytes(data)
-        session.download(info, saveDir)
+        if (!prefs.contains("d$hash")) prefs.edit().putString("d$hash", saveDir.path).apply()
+        session.download(info, dirOf(hash))
         var h = session.find(info.infoHash())
         var tries = 0
         while (h == null && tries++ < 50) { Thread.sleep(100); h = session.find(info.infoHash()) }
@@ -279,7 +325,7 @@ class MainActivity : Activity() {
     private fun settings() {
         fun onOff(k: String, d: Boolean) = if (prefs.getBoolean(k, d)) "ON" else "OFF"
         val names = arrayOf("Wi-Fi only: ${onOff("wifi", true)}", "ਪੂਰਾ ਹੋਣ 'ਤੇ seeding ਬੰਦ: ${onOff("noseed", false)}",
-            "ਸਪੀਡ ਸੀਮਾ", "ਇੱਕ ਸਮੇਂ ਡਾਊਨਲੋਡ (queue)", "Downloads ਫੋਲਡਰ ਵਿੱਚ ਸੇਵ ਕਰੋ")
+            "ਸਪੀਡ ਸੀਮਾ", "ਇੱਕ ਸਮੇਂ ਡਾਊਨਲੋਡ (queue)", "Downloads ਫੋਲਡਰ ਵਿੱਚ ਸੇਵ ਕਰੋ", "Dark mode: ${onOff("dark", false)}", "Schedule (ਸਮਾਂ)")
         AlertDialog.Builder(this).setTitle("Settings").setItems(names) { _, w ->
             when (w) {
                 0 -> prefs.edit().putBoolean("wifi", !prefs.getBoolean("wifi", true)).apply()
@@ -287,6 +333,8 @@ class MainActivity : Activity() {
                 2 -> limits()
                 3 -> AlertDialog.Builder(this).setItems(arrayOf("1", "3", "5", "10")) { _, i ->
                     prefs.edit().putInt("queue", intArrayOf(1, 3, 5, 10)[i]).apply(); thread { applyLimits() } }.show()
+                5 -> { prefs.edit().putBoolean("dark", !prefs.getBoolean("dark", false)).apply(); recreate() }
+                6 -> schedule()
                 else -> if (Build.VERSION.SDK_INT >= 30) {
                     startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                         Uri.parse("package:$packageName")))
@@ -294,6 +342,41 @@ class MainActivity : Activity() {
                 } else toast("Android 11+ ਚਾਹੀਦਾ ਹੈ")
             }
         }.show()
+    }
+
+    private fun schedule() {
+        fun field(k: String, d: Int) = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER; setText("${prefs.getInt(k, d)}") }
+        val from = field("from", 0)
+        val to = field("to", 0)
+        AlertDialog.Builder(this).setTitle("ਕਿੰਨੇ ਵਜੇ ਤੋਂ ਕਿੰਨੇ ਵਜੇ (0-23). ਦੋਵੇਂ ਇੱਕੋ = ਹਰ ਵੇਲੇ")
+            .setView(column().apply { addView(from); addView(to) })
+            .setPositiveButton("ਸੇਵ") { _, _ ->
+                prefs.edit().putInt("from", (from.text.toString().toIntOrNull() ?: 0).coerceIn(0, 23))
+                    .putInt("to", (to.text.toString().toIntOrNull() ?: 0).coerceIn(0, 23)).apply()
+            }.show()
+    }
+
+    private fun dirOf(hash: String) = File(prefs.getString("d$hash", null) ?: saveDir.path)
+
+    private fun openFile(hash: String, i: Int, stream: Boolean) {
+        val info = items[hash]!!
+        val file = File(dirOf(hash), info.files().filePath(i))
+        val done = handle(hash)?.fileProgress()?.getOrNull(i) ?: 0L
+        val complete = done >= info.files().fileSize(i)
+        if (stream && !complete) {
+            handle(hash)?.let { it.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD); it.filePriority(i, Priority.TOP_PRIORITY) }
+            prefs.edit().putBoolean("q$hash", true).putInt("x$hash:$i", 4).apply()
+        }
+        if (!file.exists() || (!complete && (!stream || done < 10L * 1048576))) {
+            toast(if (stream) "ਥੋੜ੍ਹਾ ਹੋਰ ਡਾਊਨਲੋਡ ਹੋਣ ਦਿਓ" else "ਫਾਈਲ ਅਜੇ ਪੂਰੀ ਨਹੀਂ")
+            return
+        }
+        val uri = Uri.Builder().scheme("content").authority("com.example.dm.files").path(file.absolutePath).build()
+        val type = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "*/*"
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        } catch (e: ActivityNotFoundException) { toast("ਖੋਲ੍ਹਣ ਵਾਲੀ ਐਪ ਨਹੀਂ ਮਿਲੀ") }
     }
 
     private fun limits() {
@@ -343,7 +426,11 @@ class DownloadService : Service() {
         if (!session.isRunning) return
         val prefs = getSharedPreferences("s", MODE_PRIVATE)
         val metered = getSystemService(android.net.ConnectivityManager::class.java).isActiveNetworkMetered
-        if (prefs.getBoolean("wifi", true) && metered) session.pause() else session.resume()
+        val from = prefs.getInt("from", 0)
+        val to = prefs.getInt("to", 0)
+        val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+        val inTime = from == to || if (from < to) hour in from until to else hour >= from || hour < to
+        if (!inTime || (prefs.getBoolean("wifi", true) && metered)) session.pause() else session.resume()
         java.io.File(filesDir, "t").listFiles()?.forEach { f ->
             runCatching {
                 val info = infos.getOrPut(f.name) { TorrentInfo.bdecode(f.readBytes()) }
@@ -415,4 +502,25 @@ class DownloadService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+}
+
+class FileShare : ContentProvider() {
+    private fun file(uri: Uri): File {
+        val f = File(uri.path!!).canonicalFile
+        val roots = listOf(context!!.getExternalFilesDir(null)!!,
+            File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "DownloadManager"))
+        require(roots.any { f.path.startsWith(it.canonicalPath + "/") })
+        return f
+    }
+    override fun onCreate() = true
+    override fun openFile(uri: Uri, mode: String) = ParcelFileDescriptor.open(file(uri), ParcelFileDescriptor.MODE_READ_ONLY)
+    override fun getType(uri: Uri) =
+        android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file(uri).extension.lowercase())
+    override fun query(uri: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?): android.database.Cursor {
+        val f = file(uri)
+        return android.database.MatrixCursor(arrayOf("_display_name", "_size")).apply { addRow(arrayOf<Any>(f.name, f.length())) }
+    }
+    override fun insert(uri: Uri, v: ContentValues?): Uri? = null
+    override fun update(uri: Uri, v: ContentValues?, s: String?, a: Array<String>?) = 0
+    override fun delete(uri: Uri, s: String?, a: Array<String>?) = 0
 }
