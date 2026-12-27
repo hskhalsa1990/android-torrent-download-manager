@@ -29,6 +29,24 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("s", MODE_PRIVATE) }
     private lateinit var body: LinearLayout
     private lateinit var search: EditText
+    private lateinit var heading: TextView
+    private lateinit var back: View
+    private lateinit var fab: View
+    private val pages = listOf("Status", "Files", "Trackers", "Pieces", "Details")
+    private val swipe by lazy {
+        GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
+                if (open == null || e1 == null || Math.abs(e2.x - e1.x) < dp(100) || Math.abs(vx) < Math.abs(vy) * 2) return false
+                val next = (tab + if (e2.x < e1.x) 1 else -1).coerceIn(0, pages.size - 1)
+                if (next != tab) { tab = next; search.setText(""); render() }
+                return false
+            }
+        })
+    }
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean { swipe.onTouchEvent(e); return super.dispatchTouchEvent(e) }
+    override fun onBackPressed() {
+        if (open != null) { open = null; search.setText(""); render() } else super.onBackPressed()
+    }
     private var filter = 0
     private var byProgress = false
     private var open: String? = null
@@ -58,9 +76,12 @@ class MainActivity : Activity() {
         val header = LinearLayout(this).apply {
             setBackgroundColor(accent)
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(4), dp(4), dp(4))
-            addView(TextView(context).apply { text = "Download Manager"; textSize = 20f; setTextColor(Color.WHITE) },
-                LinearLayout.LayoutParams(0, -2, 1f))
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            back = flat("←") { onBackPressed() }.apply { setTextColor(Color.WHITE); textSize = 22f; contentDescription = "ਵਾਪਸ" }
+            addView(back, LinearLayout.LayoutParams(dp(56), dp(48)))
+            heading = TextView(context).apply {
+                textSize = 20f; setTextColor(Color.WHITE); maxLines = 1; ellipsize = TextUtils.TruncateAt.END; setPadding(dp(12), 0, 0, 0) }
+            addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
             addView(flat("⚙") { settings() }.apply { setTextColor(Color.WHITE); textSize = 22f }, LinearLayout.LayoutParams(dp(56), dp(48)))
         }
         val main = column().apply {
@@ -75,6 +96,7 @@ class MainActivity : Activity() {
             elevation = dp(6).toFloat()
             setOnClickListener { addDialog() }
         }
+        fab = add
         setContentView(FrameLayout(this).apply {
             fitsSystemWindows = true
             addView(main, FrameLayout.LayoutParams(-1, -1))
@@ -144,6 +166,9 @@ class MainActivity : Activity() {
         body.removeAllViews()
         val hash = open
         search.visibility = if (hash == null || tab == 1) View.VISIBLE else View.GONE
+        back.visibility = if (hash == null) View.GONE else View.VISIBLE
+        fab.visibility = if (hash == null) View.VISIBLE else View.GONE
+        heading.text = if (hash == null) "Download Manager" else items[hash]!!.name()
         if (hash == null) list() else details(hash)
     }
 
@@ -185,9 +210,19 @@ class MainActivity : Activity() {
 
     private fun details(hash: String) {
         val info = items[hash]!!
-        body.addView(button("← ਵਾਪਸ") { open = null; search.setText(""); render() })
-        body.addView(label(info.name(), 18f))
-        body.addView(tabs(listOf("Status", "Files", "Trackers", "Pieces", "Details"), tab) { tab = it; search.setText(""); render() })
+        val strip = LinearLayout(this)
+        pages.forEachIndexed { i, n ->
+            strip.addView(column().apply {
+                addView(flat(n) { tab = i; search.setText(""); render() }.apply {
+                    if (i == tab) { setTextColor(accent); setTypeface(null, Typeface.BOLD) }
+                })
+                addView(View(context).apply { setBackgroundColor(if (i == tab) accent else Color.TRANSPARENT) },
+                    LinearLayout.LayoutParams(-1, dp(3)))
+            })
+        }
+        val scroller = HorizontalScrollView(this).apply { addView(strip) }
+        body.addView(scroller)
+        scroller.post { strip.getChildAt(tab)?.let { scroller.scrollTo((it.left - dp(48)).coerceAtLeast(0), 0) } }
         when (tab) {
             0 -> {
                 body.addView(bar { percent(hash) })
