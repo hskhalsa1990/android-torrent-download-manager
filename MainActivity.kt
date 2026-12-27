@@ -15,7 +15,7 @@ import java.io.File
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
-    private val session = SessionManager()
+    private val session = DownloadService.session
     private val ui = Handler(Looper.getMainLooper())
     private val items = LinkedHashMap<String, TorrentInfo>()
     private val ticks = mutableListOf<() -> Unit>()
@@ -56,13 +56,16 @@ class MainActivity : Activity() {
             addView(button("＋ ਟੋਰੈਂਟ / ਲਿੰਕ ਜੋੜੋ") { addDialog() })
         })
         thread {
-            session.start()
+            synchronized(session) { if (!session.isRunning) session.start() }
+            session.resume()
             session.applySettings(SettingsPack().connectionsLimit(500)
                 .apply { setEnableDht(true) })
             applyLimits()
             store.listFiles()?.forEach { f -> runCatching { start(f.readBytes()) } }
             if (b == null) runOnUiThread { receive(intent) }
         }
+        if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
+        startForegroundService(Intent(this, DownloadService::class.java))
         render()
         ui.post(loop)
     }
@@ -272,7 +275,6 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         ui.removeCallbacks(loop)
-        thread { session.stop() }
     }
 }
 
@@ -289,4 +291,66 @@ class PieceMap(c: Context, private val n: Int, private val have: (Int) -> Boolea
             canvas.drawRect(x, y, x + side - 3, y + side - 3, paint)
         }
     }
+}
+
+class DownloadService : Service() {
+    companion object { val session = SessionManager() }
+    private val ui = Handler(Looper.getMainLooper())
+    private var wake: PowerManager.WakeLock? = null
+    private var wifi: android.net.wifi.WifiManager.WifiLock? = null
+
+    private val loop = object : Runnable {
+        override fun run() {
+            getSystemService(NotificationManager::class.java).notify(1, note())
+            ui.postDelayed(this, 2000)
+        }
+    }
+
+    private fun note(): Notification {
+        val openApp = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val stop = PendingIntent.getService(this, 1,
+            Intent(this, DownloadService::class.java).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
+        val down = if (session.isRunning) session.downloadRate() / 1024 else 0
+        val up = if (session.isRunning) session.uploadRate() / 1024 else 0
+        return Notification.Builder(this, "d")
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("Download Manager")
+            .setContentText("⬇ $down KB/s  ⬆ $up KB/s")
+            .setContentIntent(openApp)
+            .setOnlyAlertOnce(true)
+            .addAction(Notification.Action.Builder(null, "ਰੋਕੋ", stop).build())
+            .build()
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel("d", "Downloads", NotificationManager.IMPORTANCE_LOW))
+        wake = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "dm:download").apply { acquire(6 * 60 * 60 * 1000L) }
+        wifi = (applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
+            .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "dm:wifi").apply { acquire() }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(1, note())
+        if (intent?.action == "stop") halt() else { ui.removeCallbacks(loop); ui.post(loop) }
+        return START_NOT_STICKY
+    }
+
+    private fun halt() {
+        if (session.isRunning) session.pause()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) = halt()
+
+    override fun onDestroy() {
+        ui.removeCallbacks(loop)
+        if (wake?.isHeld == true) wake?.release()
+        if (wifi?.isHeld == true) wifi?.release()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
 }
